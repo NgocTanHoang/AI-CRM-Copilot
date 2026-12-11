@@ -37,11 +37,23 @@ function tone(value: unknown) {
   if (['shipping','pending','in_progress','medium','Warm','VIP'].includes(String(value))) return 'warning'
   return ''
 }
+const enumLabels: Record<string,Record<string,string>> = {
+  category:{warranty_repair:'Bảo hành & Sửa chữa',delivery:'Giao vận',refund:'Đổi trả & Hoàn tiền',general:'Hỗ trợ chung',support:'Hỗ trợ kỹ thuật',billing:'Hóa đơn & Thanh toán',returns:'Đổi trả & Hoàn tiền'},
+  priority:{urgent:'Khẩn cấp',high:'Cao',medium:'Trung bình',low:'Thấp'},
+  sentiment:{negative:'Tiêu cực',neutral:'Trung tính',positive:'Tích cực'},
+  status:{open:'Đang mở',in_progress:'Đang xử lý',resolved:'Đã giải quyết',pending:'Chờ xử lý',shipping:'Đang giao',completed:'Hoàn tất',cancelled:'Đã hủy',active:'Đang kinh doanh',discontinued:'Ngừng kinh doanh'},
+  assigned_department:{support:'Chăm sóc khách hàng',technical_support:'Kỹ thuật & Bảo hành',sales:'Kinh doanh',logistics:'Giao vận',finance:'Tài chính',repair:'Sửa chữa'},
+}
+function labelValue(field:string, value:unknown) {
+  const key = String(value ?? '')
+  return enumLabels[field]?.[key] ?? text(value).replaceAll('_',' ')
+}
 function Cell({ field, value }: {field:string;value:unknown}) {
   if (['total_amount','price_vnd','estimated_value','unit_price'].includes(field)) return money(value)
   if (field==='created_at') return dateText(value)
-  if (field==='created_by_ai') return <Badge tone={value ? 'accent' : ''}>{value ? 'Created by AI' : 'Thủ công'}</Badge>
-  if (['tier','status','payment_status','priority','sentiment','stage'].includes(field)) return <Badge tone={tone(value)}>{text(value).replaceAll('_',' ')}</Badge>
+  if (field==='created_by_ai') return <Badge tone={value ? 'accent' : ''}>{value ? 'Tạo bởi AI Copilot' : 'Thủ công'}</Badge>
+  if (['category','assigned_department'].includes(field)) return labelValue(field, value)
+  if (['tier','status','payment_status','priority','sentiment','stage'].includes(field)) return <Badge tone={tone(value)}>{labelValue(field, value)}</Badge>
   return text(value)
 }
 function Records({ fields, rows }: {fields:string[];rows:Row[]}) {
@@ -65,7 +77,7 @@ function EntityForm({ fields, record, save, cancel }: {fields:Field[];record?:En
       const value=record?.[field.name]
       const initial=value == null ? field.initial ?? '' : String(value)
       return <label key={field.name}>{labels[field.name]}{field.choices
-        ? <select name={field.name} required={field.required} defaultValue={initial || field.choices[0]}>{field.choices.map(choice=><option key={choice}>{choice}</option>)}</select>
+        ? <select name={field.name} required={field.required} defaultValue={initial || field.choices[0]}>{field.choices.map(choice=><option value={choice} key={choice}>{labelValue(field.name, choice)}</option>)}</select>
         : field.type==='textarea'
           ? <textarea name={field.name} required={field.required} defaultValue={initial} rows={3}/>
           : <input name={field.name} required={field.required} type={field.type ?? 'text'} min={field.type==='number'?0:undefined} defaultValue={initial}/>}</label>
@@ -90,7 +102,7 @@ const detailFields: Record<Resource,string[]> = {
   customers:['full_name','email','phone','company','tier','created_at'],
   orders:['order_code','status','payment_status','total_amount','created_at'],
   products:['name','sku','category','price_vnd','stock_qty','warranty_months','status'],
-  tickets:['ticket_code','subject','description','category','priority','sentiment','status','assigned_department','assigned_to','created_by_ai','created_at'],
+  tickets:['ticket_code','category','priority','sentiment','status','assigned_department','assigned_to','created_by_ai','created_at'],
   leads:['contact_name','contact_info','company','estimated_value','need_summary','lead_score','tier','stage','assigned_to'],
 }
 const asRows = (value:unknown) => Array.isArray(value) ? value as Row[] : []
@@ -118,7 +130,12 @@ function Detail({ session, resource, id, close, updated }: {session:Session;reso
   const {data:record,error,loading,reload}=useResource<Entity>(`/api/crm/${resource}/${encodeURIComponent(id)}`,session)
   return <Drawer title={record ? text(record[resources[resource].primary]) : 'Chi tiết bản ghi'} close={close}>
     <Notice text={error}/>{loading && <Loading/>}{record && <div className="detail-stack">
-      <dl className="facts">{detailFields[resource].map(field=><div key={field}><dt>{labels[field]}</dt><dd><Cell field={field} value={record[field]}/></dd></div>)}
+      {resource==='tickets' && <>
+        <div className="ticket-desc p-3"><dt>Mô tả</dt><p className="pre-line">{text(record.description)}</p></div>
+        {Boolean(record.customer) && <div className="ticket-desc p-3"><dt>Khách hàng liên kết</dt>
+          <Link className="record-link" to={`/customers/${String((record.customer as Row).id)}`}>{text((record.customer as Row).full_name)}{ (record.customer as Row).company ? ` · ${text((record.customer as Row).company)}` : ''}</Link></div>}
+      </>}
+      <dl className={'facts'+(resource==='tickets'?' compact-facts':'')}>{detailFields[resource].map(field=><div key={field}><dt>{labels[field]}</dt><dd><Cell field={field} value={record[field]}/></dd></div>)}
       {resource==='customers' && <div><dt>Tổng chi tiêu</dt><dd>{money(record.total_spend)}</dd></div>}</dl>
       <EditControls resource={resource} record={record} session={session} updated={()=>{reload();updated()}}/>
       {resource==='customers' && <>
@@ -155,11 +172,11 @@ export function CrmPage({ resource, session, id }: {resource:Resource;session:Se
     {canCreate && <button className="button primary" onClick={()=>setCreating(true)}><Plus size={16}/> Thêm khách hàng</button>}
   </PageHead><Notice text={error || moveError}/>
     {resource==='tickets' && data && <Kpis entries={['open','in_progress','resolved','urgent'].map((status,i)=>({
-      label:['Open','In Progress','Resolved','Urgent'][i],value:data.filter(row=>i===3 ? row.priority===status : row.status===status).length,
+      label:['Đang mở','Đang xử lý','Đã giải quyết','Khẩn cấp'][i],value:data.filter(row=>i===3 ? row.priority===status : row.status===status).length,
     }))}/>}
     <div className="toolbar"><label className="search-field"><Search size={16}/><input aria-label="Tìm kiếm" placeholder={resource==='orders'?'Tìm theo mã đơn…':'Tìm kiếm…'} value={search} onChange={e=>setSearch(e.target.value)}/></label>
       <select aria-label={labels[info.filter]} value={filter} onChange={e=>setFilter(e.target.value)}><option value="">Tất cả {labels[info.filter].toLowerCase()}</option>
-        {info.values.map(value=><option key={value}>{value}</option>)}</select><span className="toolbar-count">{data ? `${items.length} bản ghi` : ''}</span>
+        {info.values.map(value=><option value={value} key={value}>{labelValue(info.filter, value)}</option>)}</select><span className="toolbar-count">{data ? `${items.length} bản ghi` : ''}</span>
     </div>
     {loading?<Loading/>:resource==='leads' ? <div className="kanban">
       {stages.map(stage=>{

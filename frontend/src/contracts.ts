@@ -13,7 +13,10 @@ export type DocumentInfo = { filename: string; chunk_count: number; status: stri
 export type SqlTable = { sql?: string; columns: string[]; rows: (string | number | null)[][]; row_count: number; execution_ms: number; truncated?: boolean }
 export type Step = { tool: string; input: Row; output: Row; execution_ms: number }
 export type Trace = { trace_id: string; steps: Step[]; latency_ms?: number; ttft_ms?: number; provider?: string; model?: string; prompt_tokens?: number; completion_tokens?: number; estimated_cost_usd?: number; attempts?: Row[] }
-export type Pending = { action_id: string; tool: string; arguments: Row; lead_score?: number; tier?: string }
+export type Pending = {
+  action_id: string; tool: string; arguments: Row; lead_score?: number; tier?: string
+  preview_fields?: { label: string; value: string }[]
+}
 export type ChatResult = {
   id: number; message_id?: number; conversation_id: number; answer: string; intent: string; log_id: number; trace_id: string
   citations: Chunk[]; sql_table: SqlTable | null; pending_action: Pending | null; tool_trace?: Trace

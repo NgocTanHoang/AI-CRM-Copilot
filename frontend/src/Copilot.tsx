@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowUp, ChevronRight, FileText, LoaderCircle, MessageSquare, Plus, Sparkles, Square, ThumbsDown, ThumbsUp, Workflow } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import { dateText, errorText, providers, usd, useResource, write, type Row, type Session } from './api'
 import { Badge, Empty, Loading, Notice, Table } from './components'
@@ -84,12 +84,17 @@ function Reply({ item, session, activeTrace, selectTrace }: {item:ChatMessage;se
     {Boolean(meta.citations?.length) && <details className="citation-group"><summary>{meta.citations?.length} đoạn trích từ kho tri thức</summary>
       {meta.citations?.map((chunk,i)=><ChunkCard key={i} chunk={chunk}/>)}</details>}
     {action && !status && <section className="pending"><b>{action.tool==='create_lead'?'Xác nhận tạo Lead':'Xác nhận tạo Ticket'}</b>
-      <p>{String(action.arguments.subject ?? action.arguments.need_summary ?? '')}</p>
+      {action.preview_fields?.length ? <dl className="pending-fields">{action.preview_fields.map(f=><div key={f.label}><dt>{f.label}</dt><dd className="pre-line">{f.value}</dd></div>)}</dl> :
+        <p>{String(action.arguments.subject ?? action.arguments.need_summary ?? '')}</p>}
       {action.lead_score != null && <Badge tone="accent">{action.tier} · {action.lead_score}/100</Badge>}
-      <div className="actions"><button className="button primary" disabled={busy} onClick={()=>void confirm(true)}>Confirm</button>
-        <button className="button" disabled={busy} onClick={()=>void confirm(false)}>Cancel</button></div>
+      <div className="actions"><button className="button primary" disabled={busy} onClick={()=>void confirm(true)}>Xác nhận</button>
+        <button className="button" disabled={busy} onClick={()=>void confirm(false)}>Hủy bỏ</button></div>
     </section>}
-    {status && <Badge tone={status==='confirmed'?'positive':''}>{status==='confirmed'?`Đã ghi CRM${result?.ticket_code?' · '+result.ticket_code:result?.id?' · Lead #'+result.id:''}`:'Đã hủy'}</Badge>}
+    {status && <div className="confirmed-row"><Badge tone={status==='confirmed'?'positive':''}>{status==='confirmed'?
+      (result?.ticket_code ? `Đã tạo phiếu ${String(result.ticket_code)}` : result?.id ? `Đã tạo Lead #${String(result.id)}` : 'Đã ghi CRM') : 'Đã hủy'}</Badge>
+      {status==='confirmed' && action?.tool==='create_crm_ticket' && <Link className="button compact" to={result?.id ? `/tickets/${String(result.id)}` : '/tickets'}>Mở Support Tickets</Link>}
+      {status==='confirmed' && action?.tool==='create_lead' && <Link className="button compact" to={result?.id ? `/leads/${String(result.id)}` : '/leads'}>Mở Leads & Deals</Link>}
+    </div>}
     <Notice text={error}/>
     <div className="reply-actions">
       {meta.log_id && <><button aria-label="Like" aria-pressed={vote===1} className="icon-button" disabled={busy} onClick={()=>void feedback(1)}><ThumbsUp size={15}/></button>
@@ -184,7 +189,8 @@ export function CopilotPage({ session, engineer }: {session:Session;engineer:boo
             {Boolean(preview.citations?.length) && <details className="citation-group"><summary>{preview.citations?.length} đoạn trích từ kho tri thức</summary>
               {preview.citations?.map((chunk,i)=><ChunkCard key={i} chunk={chunk}/>)}</details>}
             {preview.pending_action && <section className="pending"><b>{preview.pending_action.tool==='create_lead'?'Xác nhận tạo Lead':'Xác nhận tạo Ticket'}</b>
-              <p>{String(preview.pending_action.arguments.subject ?? preview.pending_action.arguments.need_summary ?? '')}</p>
+              {preview.pending_action.preview_fields?.length ? <dl className="pending-fields">{preview.pending_action.preview_fields.map(f=><div key={f.label}><dt>{f.label}</dt><dd className="pre-line">{f.value}</dd></div>)}</dl> :
+                <p>{String(preview.pending_action.arguments.subject ?? preview.pending_action.arguments.need_summary ?? '')}</p>}
               <span className="muted">Đang hoàn tất phản hồi để xác nhận…</span></section>}
           </div></article></>}
       </div>

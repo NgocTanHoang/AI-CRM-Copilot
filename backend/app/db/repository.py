@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from app.db.sqlite import connect
-from app.services.crm_service import now
+from app.services.crm_service import next_ticket_code, now
 from uuid import uuid4
 
 
@@ -87,6 +87,9 @@ class Repository:
                     JOIN products p ON p.id=i.product_id WHERE order_id=?""",(ident,))]
                 customer = db.execute("SELECT id,full_name,company FROM customers WHERE id=?",(result["customer_id"],)).fetchone()
                 result["customer"] = dict(customer) if customer else None
+            if resource=="tickets" and result.get("customer_id"):
+                customer = db.execute("SELECT id,full_name,company FROM customers WHERE id=?",(result["customer_id"],)).fetchone()
+                result["customer"] = dict(customer) if customer else None
             if resource=="customers":
                 related = ["orders"] + (["tickets"] if role in ("admin","support") else []) + (["leads"] if role in ("admin","sales") else [])
                 for table in related:
@@ -103,7 +106,7 @@ class Repository:
                 if resource != "products":
                     data["created_at"] = now()
                 if resource == "tickets":
-                    data.update({"ticket_code":f"TK-{uuid4().hex[:12].upper()}","created_by_ai":0})
+                    data.update({"ticket_code":next_ticket_code(db),"created_by_ai":0})
                 if resource == "leads":
                     data.update({"lead_score":0,"score_breakdown_json":"{}","tier":"Cold","created_by_ai":0})
                 cols = ",".join(data)

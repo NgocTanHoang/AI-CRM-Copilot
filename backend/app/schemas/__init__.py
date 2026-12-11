@@ -43,6 +43,14 @@ class IntentRoute(Strict):
     reasoning: str = Field(max_length=300)
 
 
+class TicketDraft(Strict):
+    subject: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=2000)
+    category: Literal["warranty_repair","delivery","refund","general"] = "general"
+    sentiment: Literal["positive","neutral","negative"] = "negative"
+    priority: Literal["low","medium","high","urgent"] = "medium"
+
+
 class Ticket(Strict):
     customer_name: str = Field(min_length=1, max_length=180)
     customer_id: int | None = Field(default=None, gt=0)

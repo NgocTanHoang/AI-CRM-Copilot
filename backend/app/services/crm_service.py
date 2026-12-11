@@ -21,6 +21,12 @@ def score(payload: Lead) -> tuple[int, str, dict]:
     return total, "Hot" if total>=75 else "Warm" if total>=45 else "Cold", points
 
 
+def next_ticket_code(db) -> str:
+    """Generate sequential human-readable ticket codes like TK-016."""
+    next_id = db.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM tickets").fetchone()[0]
+    return f"TK-{next_id:03d}"
+
+
 def execute_write(db, user, name, args):
     check_role(user, WRITES[name])
     if name == "create_lead":
@@ -33,9 +39,9 @@ def execute_write(db, user, name, args):
                     total,json.dumps(points),tier,user["id"],now()))
         return {"id":cursor.lastrowid,"lead_score":total,"tier":tier,"score_breakdown_json":points}
     ticket = Ticket.model_validate(args)
-    code = f"TK-{uuid4().hex[:12].upper()}"
-    db.execute("""INSERT INTO tickets(ticket_code,customer_id,subject,description,category,sentiment,priority,
+    code = next_ticket_code(db)
+    cursor = db.execute("""INSERT INTO tickets(ticket_code,customer_id,subject,description,category,sentiment,priority,
                 status,assigned_department,created_by_ai,created_at) VALUES(?,?,?,?,?,?,?,'open',?,1,?)""",
                (code,ticket.customer_id,ticket.subject,ticket.description,ticket.category,ticket.sentiment,
                 ticket.priority,ticket.assigned_department,now()))
-    return {"ticket_code":code}
+    return {"id":cursor.lastrowid,"ticket_code":code}

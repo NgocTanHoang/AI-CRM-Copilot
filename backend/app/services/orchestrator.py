@@ -14,7 +14,7 @@ from app.auth import ENGINEERS
 from app.config import PROVIDERS
 from app.db.sqlite import connect
 from app.llm.gateway import Gateway, GatewayError, Usage
-from app.schemas import DraftSQL, Lead, Query, Search, Ticket
+from app.schemas import DraftSQL, Lead, Query, Search, Ticket, TicketDraft
 from app.services.crm_service import WRITES, execute_write, now, score
 from app.services.intent import ROUTE_TO_TOOL, classify
 from app.services.policy_answer import policy_excerpts, render_excerpts
@@ -36,9 +36,18 @@ def read_messages(db, user_id, conversation_id):
             "user_feedback":row["user_feedback"]}} for row in messages]
 
 
-def warranty_context(steps):
+CATEGORY_LABELS = {
+    "warranty_repair": "Bảo hành & Sửa chữa",
+    "delivery": "Giao vận",
+    "refund": "Đổi trả & Hoàn tiền",
+    "general": "Hỗ trợ chung",
+}
+PRIORITY_LABELS = {"urgent": "Khẩn cấp", "high": "Cao", "medium": "Trung bình", "low": "Thấp"}
+
+
+def warranty_order_info(steps) -> dict | None:
     if not steps or steps[0]["tool"] != "query_crm_db":
-        return False, None
+        return None
     table = steps[0]["output"]
     items = [dict(zip(table["columns"], row)) for row in table["rows"]]
     for row in items:
@@ -52,8 +61,59 @@ def warranty_context(steps):
         except (KeyError, ValueError, TypeError):
             continue
         if purchased <= datetime.now(timezone.utc).date() <= expires:
-            return True, row.get("customer_id")
-    return False, None
+            return row
+    return None
+
+
+def warranty_context(steps):
+    row = warranty_order_info(steps)
+    return (True, row.get("customer_id")) if row else (False, None)
+
+
+def _clean_issue_summary(message: str) -> str:
+    folded = fold(message)
+    if "loi man hinh" in folded or "sua chua man hinh" in folded or "man hinh" in folded:
+        if "soc" in folded:
+            return "sự cố sọc màn hình"
+        return "kiểm tra lỗi màn hình"
+    if "khong len nguon" in folded:
+        return "sự cố không lên nguồn"
+    if "giao" in folded and "cham" in folded:
+        return "sự cố giao hàng chậm"
+    cleaned = re.sub(
+        r"^(?:tao\s+(?:phieu|yeu cau|ticket)|giup toi|ho tro|khieu nai(?:\s+vi)?)\s*[:,-]?\s*",
+        "", message.strip(), flags=re.I,
+    )
+    return (cleaned[:76].rstrip(" .,;") if cleaned else "Hỗ trợ khách hàng")
+
+
+def _build_ticket_preview(db_path, arguments: dict, order_info: dict | None = None) -> list[dict]:
+    customer_label = "Khách vãng lai"
+    cid = arguments.get("customer_id")
+    if cid:
+        with connect(db_path, readonly=True) as db:
+            row = db.execute("SELECT full_name FROM customers WHERE id=?", (cid,)).fetchone()
+            customer_label = row["full_name"] if row else f"Khách hàng #{cid}"
+    if order_info and order_info.get("order_code"):
+        customer_label = f"{customer_label} · Đơn {order_info['order_code']}"
+    return [
+        {"label": "Tiêu đề", "value": arguments["subject"]},
+        {"label": "Khách hàng / Mã đơn", "value": customer_label},
+        {"label": "Danh mục", "value": CATEGORY_LABELS.get(arguments["category"], arguments["category"])},
+        {"label": "Mức độ ưu tiên", "value": PRIORITY_LABELS.get(arguments["priority"], arguments["priority"])},
+        {"label": "Mô tả tóm tắt", "value": arguments["description"]},
+    ]
+
+
+def _build_lead_preview(arguments: dict, tier: str, total: int) -> list[dict]:
+    spend = f"{arguments['estimated_value']:,}".replace(",", ".")
+    return [
+        {"label": "Người liên hệ", "value": f"{arguments['contact_name']} ({arguments['contact_info']})"},
+        {"label": "Công ty", "value": arguments.get("company") or "Khách hàng cá nhân"},
+        {"label": "Giá trị dự kiến", "value": f"{spend} ₫"},
+        {"label": "Điểm Lead", "value": f"{tier} · {total}/100"},
+        {"label": "Nhu cầu tóm tắt", "value": arguments["need_summary"]},
+    ]
 
 
 class Orchestrator:
@@ -163,14 +223,20 @@ class Orchestrator:
                     visible_table = table if user["role"] in ENGINEERS else {k:v for k,v in table.items() if k!="sql"}
                     yield "data", {"sql_table":visible_table}
                 else:
+                    order_info = warranty_order_info(steps)
                     if warranty_request:
                         if not eligible or name != "create_crm_ticket":
                             break
                         payload = payload.model_copy(update={"customer_id":customer})
+                    if name == "create_crm_ticket":
+                        payload = self._enrich_ticket(payload, request.message, order_info, live, runtime, usage, override)
                     action = {"action_id":uuid4().hex,"tool":name,"arguments":payload.model_dump()}
                     if name == "create_lead":
                         total,tier,points = score(payload)
-                        action.update({"lead_score":total,"tier":tier,"score_breakdown_json":points})
+                        action.update({"lead_score":total,"tier":tier,"score_breakdown_json":points,
+                                       "preview_fields":_build_lead_preview(action["arguments"], tier, total)})
+                    else:
+                        action["preview_fields"] = _build_ticket_preview(self.config.db_path, action["arguments"], order_info)
                     pending = action
                     output = {"pending_action":action}
                     answer = "Đã chuẩn bị yêu cầu. Vui lòng xác nhận để ghi vào CRM."
@@ -324,6 +390,44 @@ class Orchestrator:
         if draft and draft.get("contact_info", "").casefold() in message.casefold():
             return tool, draft
         return None
+
+    def _enrich_ticket(self, payload: Ticket, message: str, order_info: dict | None,
+                       live: bool, runtime, usage, override) -> Ticket:
+        issue = _clean_issue_summary(message)
+        if order_info:
+            order_code = order_info.get("order_code") or ""
+            product_name = order_info.get("name") or order_info.get("product_name") or "Thiết bị"
+            months = order_info.get("warranty_months") or 12
+            try:
+                purchased = datetime.fromisoformat(str(order_info["created_at"])).strftime("%d/%m/%Y")
+            except (KeyError, ValueError, TypeError):
+                purchased = str(order_info.get("created_at") or "Không rõ")
+            subject = f"Yêu cầu {issue} - {product_name} (Đơn {order_code})"[:180]
+            description = (
+                f"Mã đơn hàng: {order_code}\n"
+                f"Sản phẩm: {product_name}\n"
+                f"Ngày mua: {purchased}\n"
+                f"Tình trạng bảo hành: Còn hạn bảo hành {months} tháng\n"
+                f"Sự cố phản ánh: Khách hàng đề nghị {issue}."
+            )
+            return payload.model_copy(update={"subject": subject, "description": description})
+        if live:
+            try:
+                draft = self.gateway.run("draft_ticket", {
+                    "instructions": (
+                        "Trích xuất thông tin tạo phiếu hỗ trợ từ câu phản ánh của khách hàng. "
+                        "Chỉ trả JSON với subject (tiêu đề tóm tắt ngắn gọn dưới 75 ký tự, không copy nguyên văn câu chat), "
+                        "description (mô tả sự cố sạch, rõ ràng), category, sentiment, priority."
+                    ),
+                    "message": message,
+                }, runtime, usage, override, schema=TicketDraft)
+                if draft:
+                    return payload.model_copy(update=draft)
+            except GatewayError:
+                pass
+        short_subject = (issue[0].upper() + issue[1:])[:78] if issue else "Yêu cầu hỗ trợ khách hàng"
+        clean_desc = f"Nội dung sự cố khách hàng phản ánh: {message.strip()}"
+        return payload.model_copy(update={"subject": short_subject, "description": clean_desc})
 
     def _query(self, message, runtime, usage, override, *, fixed_warranty=False):
         generation_started = perf_counter()

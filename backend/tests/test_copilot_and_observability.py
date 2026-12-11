@@ -51,15 +51,25 @@ def chat(client,headers,message,**fields):
     return response.json()
 
 def test_warranty_three_steps_confirmation_and_owner(client):
+    import re
     admin=auth(client)
-    result=chat(client,admin,"Kiểm tra đơn hàng DH001 còn bảo hành không, nếu còn hãy tạo yêu cầu sửa chữa màn hình.")
+    prompt="Kiểm tra đơn hàng DH001 còn bảo hành không, nếu còn hãy tạo yêu cầu sửa chữa màn hình."
+    result=chat(client,admin,prompt)
     assert [r["tool"] for r in result["tool_trace"]["steps"]]==["query_crm_db","search_policy","create_crm_ticket"]
     assert result["citations"]
-    action={"action_id":result["pending_action"]["action_id"],"confirmed":True}
+    pending = result["pending_action"]
+    assert pending["arguments"]["customer_id"] == 1
+    assert pending["arguments"]["subject"] != prompt
+    assert "DH001" in pending["arguments"]["subject"]
+    assert pending["preview_fields"] and any(f["label"] == "Tiêu đề" for f in pending["preview_fields"])
+    action={"action_id":pending["action_id"],"confirmed":True}
     support=auth(client,"support")
     assert client.post("/api/copilot/confirm-action",headers=support,json=action).status_code==404
     confirmation=client.post("/api/copilot/confirm-action",headers=admin,json=action)
-    assert confirmation.json()["result"]["ticket_code"].startswith("TK-")
+    ticket_res = confirmation.json()["result"]
+    assert re.fullmatch(r"TK-\d{3,}", ticket_res["ticket_code"])
+    detail = client.get(f"/api/crm/tickets/{ticket_res['id']}", headers=admin).json()
+    assert detail["customer"]["id"] == 1 and detail["customer"]["full_name"]
     assert client.post("/api/copilot/confirm-action",headers=admin,json=action).status_code==404
     assert client.get(f"/api/copilot/conversations/{result['conversation_id']}",headers=support).status_code==404
 
