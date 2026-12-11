@@ -83,7 +83,7 @@ function Reply({ item, session, activeTrace, selectTrace }: {item:ChatMessage;se
     {meta.sql_table && <DataResult table={meta.sql_table}/>}
     {Boolean(meta.citations?.length) && <details className="citation-group"><summary>{meta.citations?.length} đoạn trích từ kho tri thức</summary>
       {meta.citations?.map((chunk,i)=><ChunkCard key={i} chunk={chunk}/>)}</details>}
-    {action && !status && <section className="pending"><b>{action.tool==='create_lead'?'Tạo lead':'Tạo ticket'}</b>
+    {action && !status && <section className="pending"><b>{action.tool==='create_lead'?'Xác nhận tạo Lead':'Xác nhận tạo Ticket'}</b>
       <p>{String(action.arguments.subject ?? action.arguments.need_summary ?? '')}</p>
       {action.lead_score != null && <Badge tone="accent">{action.tier} · {action.lead_score}/100</Badge>}
       <div className="actions"><button className="button primary" disabled={busy} onClick={()=>void confirm(true)}>Confirm</button>
@@ -183,7 +183,9 @@ export function CopilotPage({ session, engineer }: {session:Session;engineer:boo
             {preview.sql_table && <DataResult table={preview.sql_table}/>}
             {Boolean(preview.citations?.length) && <details className="citation-group"><summary>{preview.citations?.length} đoạn trích từ kho tri thức</summary>
               {preview.citations?.map((chunk,i)=><ChunkCard key={i} chunk={chunk}/>)}</details>}
-            {preview.pending_action && <p className="muted">Đang chuẩn bị thao tác chờ xác nhận.</p>}
+            {preview.pending_action && <section className="pending"><b>{preview.pending_action.tool==='create_lead'?'Xác nhận tạo Lead':'Xác nhận tạo Ticket'}</b>
+              <p>{String(preview.pending_action.arguments.subject ?? preview.pending_action.arguments.need_summary ?? '')}</p>
+              <span className="muted">Đang hoàn tất phản hồi để xác nhận…</span></section>}
           </div></article></>}
       </div>
       <div className="composer-wrap"><Notice text={error}/><form onSubmit={send} className="composer">

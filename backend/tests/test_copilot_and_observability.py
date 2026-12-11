@@ -104,3 +104,44 @@ def test_hybrid_intent_guardrails():
     assert classify(FailGateway(), "Máy bị sọc màn hình, rất bức xúc chưa có kỹ thuật liên hệ", [], runtime, Usage(), None, warranty=False) == "create_ticket"
     assert classify(FailGateway(), "Công ty tôi cần mua 25 chiếc laptop, gửi báo giá với ngân sách 500 triệu", [], runtime, Usage(), None, warranty=False) == "create_lead"
     assert classify(PolicyGateway(), "Chính sách bảo hành khi máy bị hỏng màn hình như thế nào?", [], runtime, Usage(), None, warranty=False) == "policy_rag"
+    assert classify(FailGateway(), "Đơn hàng doanh nghiệp trị giá 300 triệu mua laptop thì được chiết khấu bao nhiêu phần trăm và hạn mức công nợ thế nào?", [], runtime, Usage(), None, warranty=False) == "policy_rag"
+
+
+def test_discount_and_credit_policy_routes_to_search_policy(client):
+    admin = auth(client)
+    result = chat(
+        client,
+        admin,
+        "Đơn hàng doanh nghiệp trị giá 300 triệu mua laptop thì được chiết khấu bao nhiêu phần trăm và hạn mức công nợ thế nào?",
+        provider_override="mock",
+    )
+    tools = [step["tool"] for step in result["tool_trace"]["steps"]]
+    assert tools == ["search_policy"]
+    assert result["sql_table"] is None
+    assert result["citations"]
+
+
+def test_mock_inventory_sort_ascending(client):
+    admin = auth(client)
+    result = chat(client, admin, "Kiểm tra tồn kho các sản phẩm từ ít đến nhiều", provider_override="mock")
+    assert "ORDER BY stock_qty ASC" in result["sql_table"]["sql"]
+
+
+def test_warranty_stream_emits_pending_action_before_done(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.config, "mock_stream_delay_seconds", 0.0)
+    admin = auth(client)
+    with client.stream(
+        "POST",
+        "/api/copilot/chat/stream",
+        headers=admin,
+        json={"message": "Kiểm tra đơn hàng DH001 còn bảo hành không, nếu còn hãy tạo yêu cầu sửa chữa màn hình.", "provider_override": "mock"},
+    ) as response:
+        assert response.status_code == 200
+        events = []
+        for block in response.read().decode().strip().split("\n\n"):
+            event, data = block.splitlines()
+            events.append((event.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    data_events = [data for name, data in events if name == "data"]
+    assert any("pending_action" in data and data["pending_action"]["tool"] == "create_crm_ticket" for data in data_events)
+    assert events[-1][0] == "done"
+    assert events[-1][1]["pending_action"]["tool"] == "create_crm_ticket"

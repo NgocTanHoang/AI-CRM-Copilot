@@ -284,7 +284,15 @@ class Orchestrator:
             if not steps:
                 return "query_crm_db", {"natural_language_question":message}
             if len(steps) == 1:
-                return "search_policy", {"query":"Thời hạn bảo hành và điều kiện bảo hành thiết bị"}
+                product_name = ""
+                out = steps[0].get("output") or {}
+                cols, rows = out.get("columns") or [], out.get("rows") or []
+                if rows:
+                    for key in ("product_name", "name"):
+                        if key in cols:
+                            product_name = str(rows[0][cols.index(key)] or "").strip()
+                            break
+                return "search_policy", {"query": f"chính sách bảo hành điều kiện bảo hành lỗi màn hình {product_name}".strip()}
             tool = "create_crm_ticket"
         else:
             tool = ROUTE_TO_TOOL.get(intent)

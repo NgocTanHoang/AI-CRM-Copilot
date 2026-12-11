@@ -50,15 +50,22 @@ def policy_excerpts(index, question: str, query: str, top_k: int) -> list[dict]:
     return list(selected.values())
 
 
-def render_excerpts(excerpts: list[dict]) -> str:
-    paragraphs: list[str] = []
-    previous = None
+def render_excerpts(excerpts: list[dict], max_chars: int = 420) -> str:
+    """Build a concise plain-text summary from policy excerpts for fallback replies."""
+    lines: list[str] = []
     for hit in excerpts:
-        heading, separator, rest = hit["content"].partition("\n")
-        key = (hit["source_file"], heading) if separator else None
-        if key and key == previous:
-            paragraphs[-1] += "\n" + rest
-        else:
-            paragraphs.append(hit["content"])
-        previous = key
-    return "\n\n".join(paragraphs)
+        for raw in hit["content"].splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or re.fullmatch(r"\|[\s:-|]+\|", line):
+                continue
+            cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", line).lstrip("-* ").strip()
+            if cleaned.startswith("|") and cleaned.endswith("|"):
+                cleaned = " — ".join(cell.strip() for cell in cleaned.strip("|").split("|") if cell.strip())
+            if cleaned and cleaned not in lines:
+                lines.append(cleaned)
+            if sum(len(item) for item in lines) >= max_chars:
+                break
+        if sum(len(item) for item in lines) >= max_chars:
+            break
+    summary = "\n".join(lines[:4])
+    return summary[:max_chars].rstrip() + ("…" if len(summary) > max_chars else "")

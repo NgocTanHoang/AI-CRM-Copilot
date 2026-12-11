@@ -26,6 +26,14 @@ Yêu cầu Python 3.11+ và Node.js 22.12+. Chạy các lệnh sau từ thư m�
 
 Dữ liệu mặc định nằm trong `backend/data/`. Nếu đã lưu **Default Provider** trong Settings, giá trị đó được ưu tiên hơn `PRIMARY_PROVIDER`. Chọn **Mock** trên thanh provider của Copilot để thử một lượt riêng.
 
+## Giao diện & Demo
+
+### AI Copilot (SSE Streaming · Multi-step Bảo hành · Execution Trace)
+![AI Copilot Multi-step Streaming](docs/screenshots/ai-copilot-multistep.png)
+
+### AI Monitoring (Overview · Latency · Tool Distribution)
+![AI Monitoring Overview](docs/screenshots/ai-monitoring.png)
+
 ## Dùng provider live
 
 Nếu chưa có `backend/.env`, sao chép `backend/.env.example` và điền khóa của provider. Với OpenRouter, đặt `PRIMARY_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_PRIMARY=nvidia/nemotron-3.5-lightning:free` và `OPENROUTER_REASONING_EFFORT=none`. Chạy `.\scripts\dev.ps1`, rồi dùng **Auto** hoặc chọn thẳng **OpenRouter** trong Copilot.
@@ -94,7 +102,10 @@ npm --prefix frontend run lint
 
 | Kiểm tra | Kết quả |
 | --- | --- |
-| Đánh giá Mock | 15/15 ca đạt. Không có ticket hoặc lead được ghi trước xác nhận. |
+| `pytest -v` | **41/41 passed** (100%) |
+| `scripts/run_eval.py` | **15/15 passed**, **0** bản ghi tự ý ghi trước xác nhận |
+| `SSE Streaming TTFT` | **27.6 ms** (Mock · latency 72.0 ms); **659.8 – 3675.3 ms** (Live LLM `gemini-3.5-flash-lite` qua auto-fallback từ OpenRouter · latency **1049.4 – 4107.7 ms**) |
+| Frontend `lint` & `build` | **0 lỗi** (`eslint .` và `tsc && vite build`) |
 | Windows dev launcher | FastAPI và Vite khởi động. SQLite và Qdrant báo sẵn sàng. Ctrl+C đóng cả hai cổng. |
 | Smoke test qua HTTP | Admin nhận JWT. Chat bảo hành chạy đủ 3 công cụ, xác nhận chỉ ghi một ticket và trace khớp nhật ký. |
 | Runtime settings | Lượt chat kế tiếp áp dụng ngay `rag_top_k=1` và `confirm_write=false`. |

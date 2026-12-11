@@ -57,13 +57,28 @@ class MockProvider:
                 clause = " WHERE LOWER(category) = LOWER('Laptop')"
             else:
                 clause = ""
-            return {"sql":"SELECT sku,name,stock_qty,price_vnd FROM products" + clause}
+            order_by = ""
+            if "ton kho" in normalized:
+                if "it den nhieu" in normalized or "tang dan" in normalized:
+                    order_by = " ORDER BY stock_qty ASC"
+                elif "nhieu den it" in normalized or "giam dan" in normalized:
+                    order_by = " ORDER BY stock_qty DESC"
+            return {"sql":"SELECT sku,name,stock_qty,price_vnd FROM products" + clause + order_by}
         if stage != "route":
             return ""
         if warranty and not steps and "query_crm_db" in tools:
             return "query_crm_db", {"natural_language_question": message}
         if warranty and len(steps) == 1 and "search_policy" in tools:
-            return "search_policy", {"query":"Thời hạn bảo hành điều kiện bảo hành"}
+            product_name = ""
+            out = steps[0].get("output") or {}
+            cols, rows = out.get("columns") or [], out.get("rows") or []
+            if rows:
+                for key in ("product_name", "name"):
+                    if key in cols:
+                        product_name = str(rows[0][cols.index(key)] or "").strip()
+                        break
+            query = f"chính sách bảo hành điều kiện bảo hành lỗi màn hình {product_name}".strip()
+            return "search_policy", {"query": query}
         if ("create_crm_ticket" in tools and ((warranty and len(steps)==2 and data.get("warranty_eligible")) or
                 (not steps and not warranty and any(x in normalized for x in ("tao ticket","tao phieu","khieu nai","tao yeu cau"))))):
             return "create_crm_ticket", {
@@ -82,7 +97,10 @@ class MockProvider:
                     "need_summary":message,"estimated_value":int(amount[1])*1_000_000 if amount else 0,
                     "has_clear_need":"mua" in normalized,"has_defined_budget":bool(amount),
                     "has_specific_timeline":bool(re.search(r"\b(?:thang|tuan|ngay)\s+\d+", normalized))}
-        if "search_policy" in tools and any(x in normalized for x in ("bao hanh","doi tra","khau hao","hoan tien","giao hang","tra gop","uu dai","vip","chinh sach")):
+        if "search_policy" in tools and any(x in normalized for x in (
+                "bao hanh","doi tra","khau hao","hoan tien","giao hang","tra gop","uu dai","vip","chinh sach",
+                "chiet khau","cong no","bao nhieu phan tram","dieu kien","quy dinh","tro gia","thu cu","muon may","xuat hoa don","vat"
+        )):
             return "search_policy", {"query":message}
         if "query_crm_db" in tools and (order or any(x in normalized for x in ("ton kho","don hang","doanh thu","sku","san pham","laptop"))):
             return "query_crm_db", {"natural_language_question":message}

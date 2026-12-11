@@ -7,3 +7,4 @@ data/chroma_db/
 backend/data/*.db*
 backend/data/qdrant/
 backend/data/runtime_settings.json
+*.log
