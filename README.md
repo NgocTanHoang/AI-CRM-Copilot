@@ -1,113 +1,102 @@
 # TechViet Retail · AI CRM Copilot
 
-Workspace cho Sales, Chăm sóc khách hàng và AI Engineer. Copilot tra cứu chính sách có trích dẫn, đọc dữ liệu CRM, chấm điểm lead và tạo ticket hoặc lead sau khi được xác nhận.
+Hệ thống **AI CRM Copilot** dành cho doanh nghiệp bán lẻ công nghệ (**TechViet Retail**), kết hợp **FastAPI**, **React + TypeScript**, **SQLite** và **Qdrant** để hỗ trợ nhân viên Sales, Support và AI Engineer tra cứu chính sách có trích dẫn, truy vấn dữ liệu CRM bằng ngôn ngữ tự nhiên, chấm điểm Lead, tạo Support Ticket có xác nhận và theo dõi hiệu năng mô hình theo thời gian thực.
 
-## Chạy nhanh trong 3 bước
+---
 
-Yêu cầu Python 3.11+ và Node.js 22.12+. Chạy các lệnh sau từ thư mục gốc trên PowerShell.
+## Tính năng chính
 
-1. **Cài phụ thuộc.**
+- **Hybrid Intent Router & Multi-step Tool Calling:** Phân loại ý định bằng Structured JSON kết hợp guardrail nghiệp vụ; thực thi chuỗi tối đa 3 bước (`query_crm_db`, `search_policy`, `create_crm_ticket`, `create_lead`) cho các luồng phức hợp như kiểm tra bảo hành theo đơn (`DH001`) hoặc kiểm tra tồn kho → lên đơn/tạo Lead.
+- **Safe Text-to-SQL:** Sinh truy vấn SQLite `SELECT`/`WITH` với schema & enum rõ ràng, kiểm soát chặt bằng trình phân tích từ vựng, `set_authorizer` theo allowlist cột, kết nối chỉ đọc (`?mode=ro`, `PRAGMA query_only=ON`), timeout 500 ms và giới hạn tối đa 20 dòng.
+- **Multi-format RAG (`Qdrant`):** Lập chỉ mục và truy xuất ngữ nghĩa trên `.pdf` (có lớp văn bản), `.docx` (giữ nguyên cấu trúc bảng), `.md` và `.txt` với ngưỡng `rag_top_k=4` mặc định và bước tổng hợp câu trả lời tự nhiên kèm trích dẫn nguồn.
+- **Human-in-the-loop Confirmation:** Mọi thao tác ghi CRM (`create_crm_ticket`, `create_lead`) đều trả về `pending_action` kèm bảng tóm tắt `preview_fields` tiếng Việt và chỉ ghi vào SQLite (cấp mã phiếu tuần tự `TK-016`, `TK-017`...) khi người dùng bấm **Xác nhận**.
+- **RBAC 4 vai trò:** Phân quyền chi tiết theo JWT cho `Admin`, `Sales`, `Support` và `AI Engineer` trên cả API CRM lẫn công cụ AI và Execution Trace.
+- **SSE Streaming & AI Monitoring:** Phản hồi streaming qua `POST /api/copilot/chat/stream` (`status` → `data` → `delta` → `done`) kèm Skeleton Loading, đo `TTFT (ms)`, theo dõi chi phí/latency P95 và tách biệt `user_feedback` với `hallucination_label`.
 
+---
+
+## Giao diện thực tế
+
+### AI Copilot (SSE Streaming · Multi-step Bảo hành · Execution Trace)
+![AI Copilot Multi-step Streaming](docs/screenshots/ai-copilot-multistep.png)
+*Luồng kiểm tra bảo hành đơn hàng `DH001`: hiển thị bảng SQL, trích dẫn chính sách, thẻ Xác nhận tạo Ticket có cấu trúc và Execution Trace chi tiết (TTFT, Latency, Tokens, chi phí).*
+
+### AI Monitoring (LLMOps Observability)
+![AI Monitoring Overview](docs/screenshots/ai-monitoring.png)
+*Bảng điều khiển theo dõi tổng số request, Avg/P95 Latency, tỷ lệ thành công, chi phí ước tính và phân bố công cụ theo từng provider.*
+
+---
+
+## Kiến trúc hệ thống
+
+```mermaid
+flowchart LR
+    UI["React 19 + TypeScript + Vite"] -->|JWT + SSE| API["FastAPI + RBAC"]
+    API --> CRM["CRM / Monitoring / Settings"]
+    API --> AG["Copilot Orchestrator"]
+    AG --> RT["Hybrid Intent Router"]
+    AG --> LLM["Multi-LLM Gateway (Cerebras / Groq / Gemini / OpenRouter / NVIDIA NIM / Mock)"]
+    AG --> RAG["Policy RAG"]
+    RAG --> Q[("Qdrant")]
+    AG --> SQL["Safe Text-to-SQL (Read-only)"]
+    AG --> WRITE["Human-in-the-loop Confirm"]
+    CRM --> DB[("SQLite (10 bảng)")]
+    SQL --> DB
+    WRITE --> DB
+```
+
+**Tài liệu kỹ thuật chi tiết:**
+- [Kiến trúc hệ thống & Luồng dữ liệu](docs/ARCHITECTURE.md)
+- [Hướng dẫn Vận hành, Bảo mật & LLMOps](docs/DEPLOYMENT_AND_OPERATIONS.md)
+- [Tài liệu REST API & SSE](docs/API_REFERENCE.md)
+- [Báo cáo đánh giá tự động](docs/eval_report.md)
+
+---
+
+## Hướng dẫn chạy nhanh trong 3 bước
+
+Yêu cầu **Python 3.11+** và **Node.js 22.12+**. Chạy các lệnh sau từ thư mục gốc trên PowerShell:
+
+1. **Cài đặt phụ thuộc:**
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
    npm --prefix frontend ci
    ```
 
-2. **Seed, lập chỉ mục và khởi động.**
+2. **Khởi tạo dữ liệu & khởi chạy:**
+   - **Chế độ Offline / Mock** (seed 10 bảng SQLite + lập chỉ mục tài liệu vào Qdrant cục bộ):
+     ```powershell
+     .\scripts\dev.ps1 -Initialize -Mock
+     ```
+   - **Chế độ Live Multi-Provider:** Sao chép [`backend/.env.example`](backend/.env.example) thành `backend/.env`, điền API key của các provider (`CEREBRAS_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`) và chạy `.\scripts\dev.ps1`.
 
-   ```powershell
-   .\scripts\dev.ps1 -Initialize -Mock
-   ```
+3. **Đăng nhập 1-click & trải nghiệm:**
+   Truy cập [Giao diện React](http://127.0.0.1:5173) hoặc [Swagger UI](http://127.0.0.1:8000/docs), chọn đăng nhập nhanh với một trong 4 vai trò demo (`Admin`, `Sales`, `Support`, `AI Engineer`).
 
-   `-Initialize` chạy seed 10 bảng SQLite và lập chỉ mục 4 tài liệu mẫu trong Qdrant. Sau lần đầu, chạy `.\scripts\dev.ps1 -Mock` để dùng lại dữ liệu. Script hiển thị đường dẫn thư mục log. Nhấn Ctrl+C để dừng cả hai dịch vụ.
+---
 
-3. **Đăng nhập và thử Copilot.** Chọn tài khoản demo Admin để thử toàn bộ workspace. Dùng menu tài khoản để chuyển nhanh sang Sales, Support hoặc AI Engineer. [Giao diện React](http://127.0.0.1:5173) · [Swagger UI](http://127.0.0.1:8000/docs)
-
-Dữ liệu mặc định nằm trong `backend/data/`. Nếu đã lưu **Default Provider** trong Settings, giá trị đó được ưu tiên hơn `PRIMARY_PROVIDER`. Chọn **Mock** trên thanh provider của Copilot để thử một lượt riêng.
-
-## Giao diện & Demo
-
-### AI Copilot (SSE Streaming · Multi-step Bảo hành · Execution Trace)
-![AI Copilot Multi-step Streaming](docs/screenshots/ai-copilot-multistep.png)
-
-### AI Monitoring (Overview · Latency · Tool Distribution)
-![AI Monitoring Overview](docs/screenshots/ai-monitoring.png)
-
-## Dùng provider live
-
-Nếu chưa có `backend/.env`, sao chép `backend/.env.example` và điền khóa của provider. Với OpenRouter, đặt `PRIMARY_PROVIDER=openrouter`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL_PRIMARY=nvidia/nemotron-3.5-lightning:free` và `OPENROUTER_REASONING_EFFORT=none`. Chạy `.\scripts\dev.ps1`, rồi dùng **Auto** hoặc chọn thẳng **OpenRouter** trong Copilot.
-
-**Settings** chỉ dành cho Admin. Các thay đổi về provider mặc định, nhiệt độ, RAG Top-K, giới hạn token, fallback và xác nhận ghi có hiệu lực ở lượt tiếp theo. Chuỗi dự phòng lấy từ `LLM_PROVIDER_CHAIN`. API Settings trả trạng thái cấu hình của từng provider. [Cấu hình mẫu](backend/.env.example)
-
-Qdrant chạy cục bộ theo mặc định. Để dùng Qdrant server, điền `QDRANT_URL`, `QDRANT_API_KEY` và chọn một collection dành cho tài liệu CRM trước khi chạy ingest.
-
-## Kiến trúc
-
-```mermaid
-flowchart LR
-    UI["React / Vite"] -->|JWT| API["FastAPI / RBAC"]
-    API --> CRM["CRM / Monitoring / Settings"]
-    API --> AG["Copilot Orchestrator"]
-    AG --> LLM["OpenAI SDK adapters / Mock"]
-    AG --> RAG["Tra cứu chính sách"]
-    RAG --> Q[("Qdrant")]
-    AG --> SQL["SQL chỉ đọc"]
-    AG --> WRITE["Xác nhận ghi CRM"]
-    CRM --> DB[("SQLite")]
-    SQL --> DB
-    WRITE --> DB
-```
-
-Copilot chạy tối đa ba bước trong một lượt. Với yêu cầu bảo hành theo mã đơn, hệ thống đọc đơn hàng, truy xuất chính sách và đề xuất mở ticket nếu đủ điều kiện. JWT kiểm soát quyền gọi API và công cụ. Admin và AI Engineer có thể xem trace kỹ thuật. [Đặc tả dự án](docs/SPEC.md)
-
-## Thử luồng API qua HTTP
-
-Ví dụ dùng dữ liệu mẫu và tùy chọn **Require Confirmation** đang bật.
-
-```powershell
-$api = 'http://127.0.0.1:8000'
-$login = Invoke-RestMethod "$api/api/auth/demo-login" -Method Post -ContentType 'application/json' -Body '{"role":"admin"}'
-$headers = @{ Authorization = "Bearer $($login.access_token)" }
-$message = 'Kiểm tra đơn hàng DH001 còn bảo hành không, nếu còn hãy tạo yêu cầu sửa chữa màn hình.'
-
-$chatBody = @{ message = $message; provider_override = 'mock' } | ConvertTo-Json
-$chat = Invoke-RestMethod "$api/api/copilot/chat" -Method Post -Headers $headers -ContentType 'application/json' -Body $chatBody
-$chat.tool_trace.steps | Select-Object tool
-
-$confirmBody = @{ action_id = $chat.pending_action.action_id; confirmed = $true } | ConvertTo-Json
-$ticket = Invoke-RestMethod "$api/api/copilot/confirm-action" -Method Post -Headers $headers -ContentType 'application/json' -Body $confirmBody
-$ticket.result.ticket_code
-
-Invoke-RestMethod "$api/api/monitoring/logs/$($chat.log_id)" -Headers $headers
-
-$settings = Invoke-RestMethod "$api/api/settings" -Headers $headers
-$settings.PSObject.Properties.Remove('providers')
-$settings.rag_top_k = 1
-Invoke-RestMethod "$api/api/settings" -Method Put -Headers $headers -ContentType 'application/json' -Body ($settings | ConvertTo-Json)
-```
-
-## Kiểm thử
+## Kiểm thử & Đánh giá
 
 ```powershell
 Push-Location backend
 ..\.venv\Scripts\python.exe -m pytest -v
 ..\.venv\Scripts\python.exe scripts/run_eval.py
 Pop-Location
-npm --prefix frontend run build
 npm --prefix frontend run lint
+npm --prefix frontend run build
 ```
 
-`run_eval.py` dùng SQLite và Qdrant tạm để đánh giá 15 câu hỏi trong `backend/data/eval_dataset.json`. Bộ đánh giá kiểm tra thứ tự công cụ, kết quả SQL, trích dẫn, nhật ký và việc ghi CRM trước xác nhận. Có thể chỉ định `--dataset` và `--report`. [Báo cáo đánh giá](docs/eval_report.md)
-
-| Kiểm tra | Kết quả |
+| Hạng mục kiểm thử | Kết quả |
 | --- | --- |
-| `pytest -v` | **41/41 passed** (100%) |
-| `scripts/run_eval.py` | **15/15 passed**, **0** bản ghi tự ý ghi trước xác nhận |
-| `SSE Streaming TTFT` | **27.6 ms** (Mock · latency 72.0 ms); **659.8 – 3675.3 ms** (Live LLM `gemini-3.5-flash-lite` qua auto-fallback từ OpenRouter · latency **1049.4 – 4107.7 ms**) |
-| Frontend `lint` & `build` | **0 lỗi** (`eslint .` và `tsc && vite build`) |
-| Windows dev launcher | FastAPI và Vite khởi động. SQLite và Qdrant báo sẵn sàng. Ctrl+C đóng cả hai cổng. |
-| Smoke test qua HTTP | Admin nhận JWT. Chat bảo hành chạy đủ 3 công cụ, xác nhận chỉ ghi một ticket và trace khớp nhật ký. |
-| Runtime settings | Lượt chat kế tiếp áp dụng ngay `rag_top_k=1` và `confirm_write=false`. |
+| `pytest -v` (Unit & Integration) | **43/43 passed** (100%) |
+| `scripts/run_eval.py` (Evaluation Suite) | **15/15 passed**, **0** bản ghi tự ý ghi trước xác nhận |
+| `SSE Streaming TTFT` (Mock) | **~27.6 ms** (Total Latency **72.0 ms**) |
+| `SSE Streaming TTFT` (Live `gemini-3.5-flash-lite`) | **659.8 – 3675.3 ms** (Total Latency **1049.4 – 4107.7 ms**) |
+| Frontend `eslint` & `tsc && vite build` | **0 lỗi** |
 
-Smoke test dùng FastAPI, SQLite và Qdrant cục bộ với dữ liệu tạm. Các lượt LLM dùng Mock.
+---
+
+## Giấy phép
+
+Phát hành theo giấy phép [MIT License](LICENSE).

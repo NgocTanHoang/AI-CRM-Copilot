@@ -100,7 +100,8 @@ class Gateway:
         if runtime.auto_fallback:
             chain.extend(self.config.llm_provider_chain.split(","))
             chain.append("mock")
-        return dict.fromkeys(name.strip() for name in chain)
+        normalized = ("nvidia" if name.strip() in ("nim", "nvidia_nim") else name.strip() for name in chain)
+        return dict.fromkeys(name for name in normalized if name)
 
     def stream_answer(self, data, runtime, usage, override=None):
         messages = [{"role": "system", "content": data["instructions"]}, {
