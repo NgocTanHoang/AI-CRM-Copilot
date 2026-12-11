@@ -38,7 +38,7 @@ class DraftSQL(Strict):
 
 
 class IntentRoute(Strict):
-    intent: Literal["policy_rag","crm_sql","create_ticket","create_lead","multi_step_warranty","general_chat"]
+    intent: Literal["policy_rag","crm_sql","create_ticket","create_lead","multi_step_warranty","multi_step_inventory_lead","general_chat"]
     confidence: float = Field(ge=0, le=1)
     reasoning: str = Field(max_length=300)
 

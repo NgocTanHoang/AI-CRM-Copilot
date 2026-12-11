@@ -17,12 +17,16 @@ POLICY = re.compile(
     r"chiet khau|cong no|bao nhieu phan tram|tro gia|thu cu|muon may|xuat hoa don|vat)\b"
 )
 EXPLICIT_SQL = re.compile(r"\b(?:dh-?\d{3,5}|sku|tv-\d{3}|ton kho|doanh thu|liet ke|danh sach|top khach hang)\b")
+INVENTORY_CHECK = re.compile(r"\b(?:con khong|con hang|ton kho|kiem tra san pham|kiem tra)\b")
+ORDER_OR_LEAD = re.compile(r"\b(?:len don|dat don|tao lead|tao don|mua|dat hang)\b")
 
 
 def classify(gateway, message, history, runtime, usage, override, *, warranty):
     normalized = fold(message)
     if warranty:
         return "multi_step_warranty"
+    if INVENTORY_CHECK.search(normalized) and ORDER_OR_LEAD.search(normalized) and not POLICY.search(normalized):
+        return "multi_step_inventory_lead"
     if COMPLAINT.search(normalized) and not POLICY.search(normalized):
         return "create_ticket"
     if BUYING.search(normalized) and not POLICY.search(normalized):

@@ -15,8 +15,8 @@ from app.config import PROVIDERS
 from app.db.sqlite import connect
 from app.llm.gateway import Gateway, GatewayError, Usage
 from app.schemas import DraftSQL, Lead, Query, Search, Ticket, TicketDraft
-from app.services.crm_service import WRITES, execute_write, now, score
-from app.services.intent import ROUTE_TO_TOOL, classify
+from app.services.crm_service import WRITES, execute_write, extract_lead_contact, now, score
+from app.services.intent import INVENTORY_CHECK, ORDER_OR_LEAD, ROUTE_TO_TOOL, classify
 from app.services.policy_answer import policy_excerpts, render_excerpts
 from app.services.rag_service import fold
 from app.services.sql_service import SQLRejected, SQLSyntaxError, query_crm_db, sql_prompt_instructions
@@ -68,6 +68,20 @@ def warranty_order_info(steps) -> dict | None:
 def warranty_context(steps):
     row = warranty_order_info(steps)
     return (True, row.get("customer_id")) if row else (False, None)
+
+
+def inventory_context(steps) -> tuple[bool, dict | None]:
+    if not steps or steps[0]["tool"] != "query_crm_db":
+        return False, None
+    table = steps[0]["output"]
+    for raw in table["rows"]:
+        item = dict(zip(table["columns"], raw))
+        try:
+            if int(item.get("stock_qty") or 0) > 0:
+                return True, item
+        except (TypeError, ValueError):
+            continue
+    return False, None
 
 
 def _clean_issue_summary(message: str) -> str:
@@ -168,10 +182,13 @@ class Orchestrator:
         pending, table, error = None, None, None
         normalized = fold(request.message)
         warranty_request = bool(re.search(r"\bdh-?\d{3,5}\b", normalized) and "bao hanh" in normalized)
+        inventory_lead_request = not warranty_request and bool(
+            INVENTORY_CHECK.search(normalized) and ORDER_OR_LEAD.search(normalized)
+        )
         live = (override or runtime.default_provider) != "mock"
         policy_history = [{"role":item["role"], "content":item["content"].split("\n", 1)[0][:220]}
                           for item in history[-4:]]
-        multi_action = warranty_request or bool(re.search(
+        multi_action = warranty_request or inventory_lead_request or bool(re.search(
             r"\b(?:sau do|roi|dong thoi|va)\s+(?:hay\s+)?(?:tao|tra cuu|kiem tra|tim|thong ke)\b",
             normalized,
         ))
@@ -195,7 +212,14 @@ class Orchestrator:
                     "steps":steps,"warranty_eligible":eligible,"warranty_customer":customer,
                 },runtime,usage,override,tools=tools)
                 if not decision:
-                    if intent == "create_lead" and "create_lead" in tools:
+                    if inventory_lead_request and steps:
+                        available, item = inventory_context(steps)
+                        if not available:
+                            answer = "Hiện tại sản phẩm bạn cần kiểm tra đã hết hàng hoặc không có trong kho nên chưa thể lên đơn."
+                        else:
+                            answer = (f"Sản phẩm {item.get('name', '')} hiện còn {item.get('stock_qty', 0)} trong kho. "
+                                      "Vui lòng cung cấp tên và số điện thoại hoặc email liên hệ để tạo lead.")
+                    elif intent == "create_lead" and "create_lead" in tools:
                         answer = "Để chuẩn bị lead, vui lòng cung cấp tên và email hoặc số điện thoại liên hệ."
                     break
                 name, args = decision
@@ -243,7 +267,7 @@ class Orchestrator:
                     if runtime.confirm_write or warranty_request:
                         yield "data", {"pending_action":action}
                 steps.append({"tool":name,"input":payload.model_dump(),"output":output,"execution_ms":round((perf_counter()-tick)*1000,2)})
-                if pending or (live and not warranty_request) or (warranty_request and name == "search_policy" and (
+                if pending or (live and not warranty_request and not inventory_lead_request) or (warranty_request and name == "search_policy" and (
                     not eligible or "create_crm_ticket" not in tools
                 )):
                     break
@@ -346,6 +370,26 @@ class Orchestrator:
         yield "done", response
 
     def _routed_tool(self, intent, tools, message, steps, eligible, customer, runtime, usage, override):
+        if intent == "multi_step_inventory_lead":
+            if not steps:
+                return "query_crm_db", {"natural_language_question":message}
+            available, item = inventory_context(steps)
+            if not available or "create_lead" not in tools:
+                return None
+            cname, cinfo = extract_lead_contact(message)
+            if not cinfo:
+                return None
+            price = int(item.get("price_vnd") or 0)
+            return "create_lead", {
+                "contact_name": cname or "Khách hàng",
+                "contact_info": cinfo,
+                "company": "",
+                "need_summary": f"Đặt mua {item.get('name', 'sản phẩm')} (Còn {item.get('stock_qty', 0)} trong kho)",
+                "estimated_value": price,
+                "has_clear_need": True,
+                "has_defined_budget": bool(price),
+                "has_specific_timeline": False,
+            }
         if intent == "multi_step_warranty":
             if not steps:
                 return "query_crm_db", {"natural_language_question":message}
@@ -379,7 +423,8 @@ class Orchestrator:
                           "category":"warranty_repair" if is_repair else "general",
                           "sentiment":"negative", "priority":"high" if is_urgent else "medium",
                           "assigned_department":"support"}
-        if not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+|\+?\d[\d .()-]{7,}\d", message):
+        cname, cinfo = extract_lead_contact(message)
+        if not cinfo:
             return None
         draft = self.gateway.run("draft_lead", {
             "instructions":"Chỉ trả JSON với các trường contact_name, contact_info, company, need_summary, "
@@ -387,7 +432,12 @@ class Orchestrator:
             "Chỉ trích xuất từ câu hiện tại. Không bịa tên, thông tin liên hệ hoặc ngân sách.",
             "message":message,
         }, runtime, usage, override, schema=Lead)
-        if draft and draft.get("contact_info", "").casefold() in message.casefold():
+        if draft:
+            if cname and (not draft.get("contact_name") or draft["contact_name"] == "Khách hàng"):
+                draft["contact_name"] = cname
+            if draft.get("contact_info", "").casefold() in message.casefold():
+                return tool, draft
+            draft["contact_info"] = cinfo
             return tool, draft
         return None
 

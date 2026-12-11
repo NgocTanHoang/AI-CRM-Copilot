@@ -1,11 +1,36 @@
 """Business rules for AI writes, executed inside the caller's transaction."""
 import json
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 from app.schemas import Lead, Ticket
 from app.auth import check_role
 
 WRITES = {"create_lead": ("admin","sales"), "create_crm_ticket": ("admin","support")}
+_NAME_RE = re.compile(
+    r"(?:tên\s+khách\s+hàng\s*[:\-]?|khách\s+hàng\s+tên\s+(?:là\s+)?|khách\s+hàng\s*[:\-]|"
+    r"tôi\s+tên\s+(?:là\s+)?|tôi\s+là|tên\s*[:\-])\s*"
+    r"([^,;\n]+?)(?=\s*(?:[,;\n]|sđt|sdt|số\s*điện\s*thoại|điện\s*thoại|phone|email|cần\s+mua|muốn\s+mua|ngân\s+sách|$))",
+    re.I,
+)
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}")
+_PHONE_LABEL_RE = re.compile(r"(?:sđt|sdt|số\s*điện\s*thoại|điện\s*thoại|phone)\s*[:\-]?\s*(\+?\d[\d .()-]{7,13}\d)", re.I)
+_PHONE_RAW_RE = re.compile(r"(?:\+84|0)\d{8,11}\b|\b\d{9,12}\b")
+
+
+def extract_lead_contact(message: str) -> tuple[str | None, str | None]:
+    """Extract Vietnamese customer name and email/phone contact from natural text."""
+    name_match = _NAME_RE.search(message)
+    name = name_match.group(1).strip(" .:-") if name_match else None
+    email_match = _EMAIL_RE.search(message)
+    if email_match:
+        return name, email_match.group(0)
+    phone_match = _PHONE_LABEL_RE.search(message) or _PHONE_RAW_RE.search(message)
+    if phone_match:
+        digits = re.sub(r"[ .()-]", "", phone_match.group(1 if phone_match.lastindex else 0))
+        if 9 <= len(digits.lstrip("+")) <= 12:
+            return name, digits
+    return name, None
 
 
 def now() -> str:

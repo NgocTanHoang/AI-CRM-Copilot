@@ -1,6 +1,7 @@
 """Deterministic offline adapter for all four tools."""
 import re
 from time import sleep
+from app.services.crm_service import extract_lead_contact
 from app.services.rag_service import fold
 
 
@@ -51,8 +52,14 @@ class MockProvider:
             if "don hang" in normalized:
                 return {"sql":"SELECT order_code,status,total_amount,created_at FROM orders ORDER BY created_at DESC"}
             sku = re.search(r"\bTV-\d{3}\b", message, re.I | re.ASCII)
+            product_kw = next((kw for kw in (
+                "màn hình", "iphone", "macbook", "dell", "asus", "lenovo", "hp",
+                "samsung", "xiaomi", "oppo", "pixel", "sony", "anker", "logitech", "keychron", "ugreen",
+            ) if fold(kw) in normalized), None)
             if sku:
                 clause = f" WHERE sku='{sku[0].upper()}'"
+            elif product_kw:
+                clause = f" WHERE LOWER(name) LIKE '%{product_kw}%' AND LOWER(status) = 'active'"
             elif "laptop" in normalized:
                 clause = " WHERE LOWER(category) = LOWER('Laptop')"
             else:
@@ -66,6 +73,32 @@ class MockProvider:
             return {"sql":"SELECT sku,name,stock_qty,price_vnd FROM products" + clause + order_by}
         if stage != "route":
             return ""
+        inventory_lead = (
+            not warranty
+            and any(x in normalized for x in ("con khong", "con hang", "ton kho", "kiem tra"))
+            and any(x in normalized for x in ("len don", "dat don", "tao lead", "tao don", "mua", "dat hang"))
+        )
+        if inventory_lead and not steps and "query_crm_db" in tools:
+            return "query_crm_db", {"natural_language_question": message}
+        if inventory_lead and len(steps) == 1 and "create_lead" in tools:
+            out = steps[0].get("output") or {}
+            cols, rows = out.get("columns") or [], out.get("rows") or []
+            for row in rows:
+                item = dict(zip(cols, row))
+                if int(item.get("stock_qty") or 0) > 0:
+                    cname, cinfo = extract_lead_contact(message)
+                    if cinfo:
+                        return "create_lead", {
+                            "contact_name": cname or "Khách hàng",
+                            "contact_info": cinfo,
+                            "company": "",
+                            "need_summary": f"Đặt mua {item.get('name', 'sản phẩm')} (Còn {item.get('stock_qty', 0)} trong kho)",
+                            "estimated_value": int(item.get("price_vnd") or 0),
+                            "has_clear_need": True,
+                            "has_defined_budget": bool(item.get("price_vnd")),
+                            "has_specific_timeline": False,
+                        }
+            return None
         if warranty and not steps and "query_crm_db" in tools:
             return "query_crm_db", {"natural_language_question": message}
         if warranty and len(steps) == 1 and "search_policy" in tools:
@@ -89,11 +122,10 @@ class MockProvider:
         if steps:
             return None
         if "create_lead" in tools and any(x in normalized for x in ("lead","tu van mua","so luong lon","can mua","muon mua")):
-            contact = re.search(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|\b\d{9,12}\b", message)
-            name = re.search(r"(?:tôi là|tên\s*:)\s*([^,;\n]+)", message, re.I)
+            cname, cinfo = extract_lead_contact(message)
             amount = re.search(r"(\d+)\s*trieu", normalized)
-            if contact and name:
-                return "create_lead", {"contact_name":name[1].strip(),"contact_info":contact[0],"company":"",
+            if cinfo and cname:
+                return "create_lead", {"contact_name":cname,"contact_info":cinfo,"company":"",
                     "need_summary":message,"estimated_value":int(amount[1])*1_000_000 if amount else 0,
                     "has_clear_need":"mua" in normalized,"has_defined_budget":bool(amount),
                     "has_specific_timeline":bool(re.search(r"\b(?:thang|tuan|ngay)\s+\d+", normalized))}

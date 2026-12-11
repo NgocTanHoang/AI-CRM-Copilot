@@ -155,3 +155,35 @@ def test_warranty_stream_emits_pending_action_before_done(client, monkeypatch):
     assert any("pending_action" in data and data["pending_action"]["tool"] == "create_crm_ticket" for data in data_events)
     assert events[-1][0] == "done"
     assert events[-1][1]["pending_action"]["tool"] == "create_crm_ticket"
+
+
+def test_extract_lead_contact_patterns():
+    from app.services.crm_service import extract_lead_contact
+
+    assert extract_lead_contact("Tôi là Nguyễn An, an@example.test, cần mua laptop") == ("Nguyễn An", "an@example.test")
+    assert extract_lead_contact("khách hàng tên là Nguyễn Văn B, sđt 03444444444") == ("Nguyễn Văn B", "03444444444")
+    assert extract_lead_contact("tên khách hàng: Lê Minh số điện thoại 0901234567") == ("Lê Minh", "0901234567")
+    assert extract_lead_contact("khách hàng: Phạm Hoa email hoa@tech.vn") == ("Phạm Hoa", "hoa@tech.vn")
+
+
+def test_multi_step_inventory_lead_flow(client):
+    admin = auth(client)
+    settings = client.get("/api/settings", headers=admin).json()
+    settings.pop("providers", None)
+    settings["confirm_write"] = True
+    client.put("/api/settings", headers=admin, json=settings)
+    result = chat(
+        client,
+        admin,
+        "Kiểm tra sản phẩm màn hình còn không, nếu còn thì lên đơn cho tôi, khách hàng tên là Nguyễn Văn B, sđt 03444444444",
+        provider_override="mock",
+    )
+    tools = [step["tool"] for step in result["tool_trace"]["steps"]]
+    assert tools == ["query_crm_db", "create_lead"]
+    assert result["sql_table"]["row_count"] >= 1
+    pending = result["pending_action"]
+    assert pending["tool"] == "create_lead"
+    assert pending["arguments"]["contact_name"] == "Nguyễn Văn B"
+    assert pending["arguments"]["contact_info"] == "03444444444"
+    assert pending["arguments"]["estimated_value"] == 13_490_000
+    assert pending["preview_fields"]
