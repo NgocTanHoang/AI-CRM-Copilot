@@ -17,7 +17,7 @@ const labels: Record<string,string> = {
   price_vnd:'Giá',stock_qty:'Tồn kho',warranty_months:'Bảo hành (tháng)',ticket_code:'Mã phiếu',
   subject:'Tiêu đề',description:'Mô tả',priority:'Ưu tiên',sentiment:'Cảm xúc',created_by_ai:'Nguồn tạo',
   assigned_department:'Bộ phận',assigned_to:'Người phụ trách',estimated_value:'Giá trị dự kiến',
-  lead_score:'Điểm lead',stage:'Giai đoạn',need_summary:'Nhu cầu',contact_name:'Người liên hệ',
+  lead_score:'Điểm tiềm năng',stage:'Giai đoạn',need_summary:'Nhu cầu',contact_name:'Người liên hệ',
   contact_info:'Thông tin liên hệ',quantity:'Số lượng',unit_price:'Đơn giá',
 }
 type Field = {name:string; type?:'number'|'email'|'textarea'; choices?:string[]; required?:boolean; initial?:string; nullable?:boolean}
@@ -26,7 +26,7 @@ const resources: Record<Resource,{title:string;desc:string; primary:string; colu
   orders:{title:'Orders',desc:'Đơn hàng, giao nhận và thanh toán.',primary:'order_code',columns:['order_code','customer_id','status','payment_status','total_amount','created_at'],filter:'status',values:orderStates},
   products:{title:'Products',desc:'Danh mục sản phẩm, giá bán, tồn kho và bảo hành.',primary:'name',columns:['name','sku','category','price_vnd','stock_qty','warranty_months','status'],filter:'category',values:categories},
   tickets:{title:'Support Tickets',desc:'Theo dõi tiến độ và ưu tiên của các yêu cầu hỗ trợ.',primary:'subject',columns:['subject','ticket_code','priority','sentiment','status','created_by_ai'],filter:'status',values:ticketStates},
-  leads:{title:'Leads & Deals',desc:'Theo dõi cơ hội bán hàng và điểm lead qua từng giai đoạn.',primary:'contact_name',columns:[],filter:'tier',values:['Cold','Warm','Hot']},
+  leads:{title:'Cơ hội bán hàng',desc:'Theo dõi cơ hội bán hàng và điểm tiềm năng qua từng giai đoạn.',primary:'contact_name',columns:[],filter:'tier',values:['Cold','Warm','Hot']},
 }
 const customerFields: Field[] = [{name:'full_name',required:true},{name:'email',type:'email',nullable:true},{name:'phone',nullable:true},{name:'company',nullable:true},{name:'tier',choices:tiers,initial:'Standard'}]
 
@@ -43,6 +43,8 @@ const enumLabels: Record<string,Record<string,string>> = {
   sentiment:{negative:'Tiêu cực',neutral:'Trung tính',positive:'Tích cực'},
   status:{open:'Đang mở',in_progress:'Đang xử lý',resolved:'Đã giải quyết',pending:'Chờ xử lý',shipping:'Đang giao',completed:'Hoàn tất',cancelled:'Đã hủy',active:'Đang kinh doanh',discontinued:'Ngừng kinh doanh'},
   assigned_department:{support:'Chăm sóc khách hàng',technical_support:'Kỹ thuật & Bảo hành',sales:'Kinh doanh',logistics:'Giao vận',finance:'Tài chính',repair:'Sửa chữa'},
+  stage:{New:'Mới',Qualified:'Đã xác thực',Proposal:'Đã báo giá',Won:'Thành công',Lost:'Thất bại'},
+  tier:{Cold:'Lạnh',Warm:'Ấm',Hot:'Nóng',Standard:'Tiêu chuẩn',VIP:'VIP',Enterprise:'Doanh nghiệp'},
 }
 function labelValue(field:string, value:unknown) {
   const key = String(value ?? '')
@@ -103,14 +105,14 @@ const detailFields: Record<Resource,string[]> = {
   orders:['order_code','status','payment_status','total_amount','created_at'],
   products:['name','sku','category','price_vnd','stock_qty','warranty_months','status'],
   tickets:['ticket_code','category','priority','sentiment','status','assigned_department','assigned_to','created_by_ai','created_at'],
-  leads:['contact_name','contact_info','company','estimated_value','need_summary','lead_score','tier','stage','assigned_to'],
+  leads:['contact_name','contact_info','company','estimated_value','lead_score','tier','stage','assigned_to'],
 }
 const asRows = (value:unknown) => Array.isArray(value) ? value as Row[] : []
 function Score({ record }: {record:Entity}) {
   const raw=record.score_breakdown_json
   let scores: Row
   try { scores=typeof raw==='string' ? JSON.parse(raw) ?? {} : (raw as Row) ?? {} } catch { scores={} }
-  return <Panel title="Bảng điểm lead"><Table headers={['Tiêu chí','Điểm']} rows={Object.entries(scores).map(([name,value])=>[
+  return <Panel title="Bảng điểm tiềm năng"><Table headers={['Tiêu chí','Điểm']} rows={Object.entries(scores).map(([name,value])=>[
     ({need:'Nhu cầu',budget:'Ngân sách',timeline:'Thời gian',time:'Thời gian',value:'Giá trị dự kiến'} as Record<string,string>)[name]||name,text(value),
   ])}/></Panel>
 }
@@ -135,7 +137,8 @@ function Detail({ session, resource, id, close, updated }: {session:Session;reso
         {Boolean(record.customer) && <div className="ticket-desc p-3"><dt>Khách hàng liên kết</dt>
           <Link className="record-link" to={`/customers/${String((record.customer as Row).id)}`}>{text((record.customer as Row).full_name)}{ (record.customer as Row).company ? ` · ${text((record.customer as Row).company)}` : ''}</Link></div>}
       </>}
-      <dl className={'facts'+(resource==='tickets'?' compact-facts':'')}>{detailFields[resource].map(field=><div key={field}><dt>{labels[field]}</dt><dd><Cell field={field} value={record[field]}/></dd></div>)}
+      {resource==='leads' && <div className="ticket-desc p-3"><dt>Nhu cầu</dt><p className="pre-line">{text(record.need_summary)}</p></div>}
+      <dl className={'facts'+(resource==='tickets' || resource==='leads'?' compact-facts':'')}>{detailFields[resource].map(field=><div key={field}><dt>{labels[field]}</dt><dd><Cell field={field} value={record[field]}/></dd></div>)}
       {resource==='customers' && <div><dt>Tổng chi tiêu</dt><dd>{money(record.total_spend)}</dd></div>}</dl>
       <EditControls resource={resource} record={record} session={session} updated={()=>{reload();updated()}}/>
       {resource==='customers' && <>
@@ -183,11 +186,11 @@ export function CrmPage({ resource, session, id }: {resource:Resource;session:Se
         const cards=items.filter(row=>row.stage===stage)
         return <section className="kanban-column" key={stage} onDragOver={event=>event.preventDefault()} onDrop={event=>{
           event.preventDefault();void move(Number(event.dataTransfer.getData('text/plain')),stage)
-        }}><h2>{stage}<Badge>{cards.length}</Badge></h2>
+        }}><h2>{labelValue('stage', stage)}<Badge>{cards.length}</Badge></h2>
           {cards.map(row=><article className="lead-card" draggable={moving!==row.id} key={row.id} onDragStart={event=>event.dataTransfer.setData('text/plain',String(row.id))}>
             <Link to={`/leads/${row.id}`}><strong>{text(row.company||row.contact_name)}</strong><ArrowUpRight size={14}/></Link>
-            <small>{text(row.contact_name)}</small><p>{money(row.estimated_value)}</p><div><Badge tone={tone(row.tier)}>{text(row.tier)}</Badge><span>{text(row.lead_score)}/100</span></div>
-          </article>)}{cards.length===0 && <div className="kanban-empty">Chưa có lead</div>}
+            <small>{text(row.contact_name)}</small><p>{money(row.estimated_value)}</p><div><Badge tone={tone(row.tier)}>{labelValue('tier', row.tier)}</Badge><span>{text(row.lead_score)}/100</span></div>
+          </article>)}{cards.length===0 && <div className="kanban-empty">Chưa có cơ hội</div>}
         </section>
       })}
     </div> : <Panel>{error ? <Empty text="Không tải được dữ liệu."/> : <Table headers={info.columns.map(field=>labels[field] || field)}

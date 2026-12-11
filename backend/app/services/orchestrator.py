@@ -43,6 +43,7 @@ CATEGORY_LABELS = {
     "general": "Hỗ trợ chung",
 }
 PRIORITY_LABELS = {"urgent": "Khẩn cấp", "high": "Cao", "medium": "Trung bình", "low": "Thấp"}
+TIER_LABELS = {"Cold": "Lạnh", "Warm": "Ấm", "Hot": "Nóng"}
 
 
 def warranty_order_info(steps) -> dict | None:
@@ -125,7 +126,7 @@ def _build_lead_preview(arguments: dict, tier: str, total: int) -> list[dict]:
         {"label": "Người liên hệ", "value": f"{arguments['contact_name']} ({arguments['contact_info']})"},
         {"label": "Công ty", "value": arguments.get("company") or "Khách hàng cá nhân"},
         {"label": "Giá trị dự kiến", "value": f"{spend} ₫"},
-        {"label": "Điểm Lead", "value": f"{tier} · {total}/100"},
+        {"label": "Điểm tiềm năng", "value": f"{TIER_LABELS.get(tier, tier)} · {total}/100"},
         {"label": "Nhu cầu tóm tắt", "value": arguments["need_summary"]},
     ]
 
@@ -380,6 +381,13 @@ class Orchestrator:
             if not cinfo:
                 return None
             price = int(item.get("price_vnd") or 0)
+            if not price:
+                with connect(self.config.db_path, readonly=True) as db:
+                    row = (db.execute("SELECT price_vnd FROM products WHERE id=?", (item["id"],)).fetchone()
+                           if item.get("id") else
+                           db.execute("SELECT price_vnd FROM products WHERE name=?", (item.get("name", ""),)).fetchone())
+                    if row:
+                        price = int(row["price_vnd"] or 0)
             return "create_lead", {
                 "contact_name": cname or "Khách hàng",
                 "contact_info": cinfo,

@@ -24,7 +24,7 @@ const navigation = [
   ] },
   { group:'CRM Management', links:[
     { path:'customers', label:'Customers', icon:Users, roles:crm },
-    { path:'leads', label:'Leads & Deals', icon:TrendingUp, roles:['admin','sales'] },
+    { path:'leads', label:'Cơ hội bán hàng', icon:TrendingUp, roles:['admin','sales'] },
     { path:'orders', label:'Orders', icon:ShoppingBag, roles:crm },
     { path:'products', label:'Products', icon:Box, roles:crm },
     { path:'tickets', label:'Support Tickets', icon:LifeBuoy, roles:['admin','support'] },
