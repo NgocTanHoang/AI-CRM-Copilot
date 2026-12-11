@@ -1,0 +1,10 @@
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+pydantic>=2.10,<3
+pydantic-settings>=2.8,<3
+chromadb>=1.1,<2
+openai>=1.76,<3
+google-genai>=1.26,<3
+streamlit>=1.45,<2
+pytest>=8,<10
+httpx>=0.28,<1

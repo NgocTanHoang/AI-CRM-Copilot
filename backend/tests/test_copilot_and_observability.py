@@ -1,0 +1,106 @@
+from conftest import auth
+import json
+
+
+def test_single_action_stops_after_the_first_route(client):
+    admin = auth(client)
+    result = chat(client, admin, "Tra tồn kho SKU TV-001", provider_override="mock")
+    trace = result["tool_trace"]
+    assert [attempt["stage"] for attempt in trace["attempts"]] == ["route", "sql", "synthesize"]
+    assert result["sql_table"]["execution_ms"] >= 0
+    assert result["sql_table"]["sql_generation_ms"] >= 0
+
+
+def test_stream_emits_data_before_answer_and_persists_ttft(client, monkeypatch):
+    monkeypatch.setattr(client.app.state.config, "mock_stream_delay_seconds", 0.0)
+    headers = auth(client)
+    with client.stream("POST", "/api/copilot/chat/stream", headers=headers,
+                       json={"message":"Liệt kê các sản phẩm laptop", "provider_override":"mock"}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert response.headers["x-accel-buffering"] == "no"
+        events = []
+        for block in response.read().decode().strip().split("\n\n"):
+            event, data = block.splitlines()
+            events.append((event.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    names = [name for name, _ in events]
+    assert events[0][1]["stage"] == "routing"
+    assert names.index("data") < names.index("delta")
+    table = next(data["sql_table"] for name, data in events if name == "data")
+    assert table["row_count"] == 6
+    assert "LOWER(category) = LOWER('Laptop')" in table["sql"]
+    assert "status" not in table["sql"]
+    event, result = events[-1]
+    assert event == "done"
+    assert result["answer"] == "".join(data["text"] for name, data in events if name == "delta").strip()
+    metrics = result["metrics"]
+    assert result["message_id"] == result["id"]
+    assert 0 <= metrics["ttft_ms"] <= metrics["latency_ms"]
+    history = client.get(f"/api/copilot/conversations/{result['conversation_id']}", headers=headers).json()
+    assert history["messages"][-1]["metadata"]["metrics"] == metrics
+
+
+def test_policy_answer_keeps_sources_out_of_the_body(client):
+    result = chat(client, auth(client), "Phí khấu hao khi đổi trả?", provider_override="mock")
+    assert result["citations"]
+    assert all(citation["source_file"] not in result["answer"] for citation in result["citations"])
+
+def chat(client,headers,message,**fields):
+    response=client.post("/api/copilot/chat",headers=headers,json={"message":message,**fields})
+    assert response.status_code==200,response.text
+    return response.json()
+
+def test_warranty_three_steps_confirmation_and_owner(client):
+    admin=auth(client)
+    result=chat(client,admin,"Kiểm tra đơn hàng DH001 còn bảo hành không, nếu còn hãy tạo yêu cầu sửa chữa màn hình.")
+    assert [r["tool"] for r in result["tool_trace"]["steps"]]==["query_crm_db","search_policy","create_crm_ticket"]
+    assert result["citations"]
+    action={"action_id":result["pending_action"]["action_id"],"confirmed":True}
+    support=auth(client,"support")
+    assert client.post("/api/copilot/confirm-action",headers=support,json=action).status_code==404
+    confirmation=client.post("/api/copilot/confirm-action",headers=admin,json=action)
+    assert confirmation.json()["result"]["ticket_code"].startswith("TK-")
+    assert client.post("/api/copilot/confirm-action",headers=admin,json=action).status_code==404
+    assert client.get(f"/api/copilot/conversations/{result['conversation_id']}",headers=support).status_code==404
+
+def test_runtime_feedback_and_role(client):
+    admin=auth(client)
+    sales=auth(client,"sales")
+    message="Tôi là Nguyễn An, an@example.test, cần mua laptop, ngân sách 100 triệu tháng 12."
+    denied=chat(client,auth(client,"support"),message)
+    assert not denied["pending_action"]
+    update={"default_provider":"mock","temperature":0.1,"rag_top_k":1,
+            "max_output_tokens":256,"auto_fallback":True,"confirm_write":False}
+    reply=client.put("/api/settings",headers=admin,json=update)
+    assert reply.status_code==200
+    assert client.get("/api/settings",headers=admin).json()["rag_top_k"]==1
+    lead=chat(client,sales,message)
+    assert lead["pending_action"] is None and "Lead #" in lead["answer"]
+    payload={"log_id":lead["log_id"],"user_feedback":-1,"feedback_note":"Kiểm tra"}
+    assert client.post("/api/monitoring/feedback",headers=sales,json=payload).status_code==200
+    engineer=auth(client,"ai_engineer")
+    assert client.post("/api/monitoring/evaluate",headers=engineer,json={
+        "log_id":lead["log_id"],"hallucination_label":"grounded","feedback_note":"Đã đối chiếu"}).status_code==200
+    row=client.get(f"/api/monitoring/logs/{lead['log_id']}",headers=engineer).json()
+    assert row["user_feedback"]==-1 and row["hallucination_label"]=="grounded"
+    assert row["feedback_note"]=="Kiểm tra" and row["evaluation_note"]=="Đã đối chiếu"
+    assert client.get("/api/monitoring/overview",headers=engineer).json()["total_requests"]>=30
+
+
+def test_hybrid_intent_guardrails():
+    from app.config import Runtime
+    from app.llm.gateway import Usage
+    from app.services.intent import classify
+
+    class FailGateway:
+        def run(self, *args, **kwargs):
+            raise AssertionError("Guardrail should route without calling LLM")
+
+    class PolicyGateway:
+        def run(self, *args, **kwargs):
+            return {"intent": "policy_rag", "confidence": 0.95, "reasoning": "Policy"}
+
+    runtime = Runtime(default_provider="openrouter")
+    assert classify(FailGateway(), "Máy bị sọc màn hình, rất bức xúc chưa có kỹ thuật liên hệ", [], runtime, Usage(), None, warranty=False) == "create_ticket"
+    assert classify(FailGateway(), "Công ty tôi cần mua 25 chiếc laptop, gửi báo giá với ngân sách 500 triệu", [], runtime, Usage(), None, warranty=False) == "create_lead"
+    assert classify(PolicyGateway(), "Chính sách bảo hành khi máy bị hỏng màn hình như thế nào?", [], runtime, Usage(), None, warranty=False) == "policy_rag"

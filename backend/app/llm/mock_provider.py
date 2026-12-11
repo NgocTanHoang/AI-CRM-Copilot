@@ -1,0 +1,89 @@
+"""Deterministic offline adapter for all four tools."""
+import re
+from time import sleep
+from app.services.rag_service import fold
+
+
+class MockProvider:
+    def stream(self, data, delay: float):
+        for chunk in re.findall(r"(?:\S+\s*){1,3}|\s+", data["fallback_answer"]):
+            if delay:
+                sleep(delay)
+            yield chunk
+
+    def run(self, stage, data, tools):
+        if stage == "synthesize":
+            return data["fallback_answer"]
+        if stage == "customer_summary":
+            facts = data["facts"]
+            spend = f"{facts['spend']:,}".replace(",", ".")
+            parts = [f"Khách hạng {facts['tier']} có {facts['orders']} đơn hàng, "
+                     f"trong đó {facts['completed']} đơn đã hoàn tất với tổng chi tiêu {spend} ₫."]
+            if "open_tickets" in facts:
+                parts.append(f"Còn {facts['open_tickets']} ticket chưa giải quyết.")
+            if "active_leads" in facts:
+                parts.append(f"Có {facts['active_leads']} lead đang theo dõi.")
+            return " ".join(parts)
+        message = data["message"]
+        normalized = fold(message)
+        order = re.search(r"\bDH-?\d{3,5}\b", message, re.I | re.ASCII)
+        steps = data.get("steps", [])
+        warranty = order and "bao hanh" in normalized
+        if stage == "classify":
+            decision = self.run("route", data, dict.fromkeys(
+                ("search_policy", "query_crm_db", "create_crm_ticket", "create_lead")
+            ))
+            intents = {"search_policy":"policy_rag", "query_crm_db":"crm_sql",
+                       "create_crm_ticket":"create_ticket", "create_lead":"create_lead"}
+            return {"intent":"multi_step_warranty" if warranty else intents.get(decision[0], "general_chat")
+                    if decision else "general_chat", "confidence":1.0,"reasoning":"Mock"}
+        if stage == "draft_lead":
+            decision = self.run("route", data, {"create_lead": None})
+            return decision[1] if decision else None
+        if stage == "sql":
+            if order:
+                number = int(re.sub(r"\D", "", order[0]))
+                return {"sql": "SELECT o.order_code,o.customer_id,o.created_at,o.status,p.name,p.category,p.warranty_months "
+                        "FROM orders o JOIN order_items i ON o.id=i.order_id JOIN products p ON i.product_id=p.id "
+                        f"WHERE o.order_code IN ('DH{number:03}','DH-{number:05}')"}
+            if "doanh thu" in normalized:
+                return {"sql":"SELECT SUM(total_amount) AS revenue FROM orders WHERE status='completed'"}
+            if "don hang" in normalized:
+                return {"sql":"SELECT order_code,status,total_amount,created_at FROM orders ORDER BY created_at DESC"}
+            sku = re.search(r"\bTV-\d{3}\b", message, re.I | re.ASCII)
+            if sku:
+                clause = f" WHERE sku='{sku[0].upper()}'"
+            elif "laptop" in normalized:
+                clause = " WHERE LOWER(category) = LOWER('Laptop')"
+            else:
+                clause = ""
+            return {"sql":"SELECT sku,name,stock_qty,price_vnd FROM products" + clause}
+        if stage != "route":
+            return ""
+        if warranty and not steps and "query_crm_db" in tools:
+            return "query_crm_db", {"natural_language_question": message}
+        if warranty and len(steps) == 1 and "search_policy" in tools:
+            return "search_policy", {"query":"Thời hạn bảo hành điều kiện bảo hành"}
+        if ("create_crm_ticket" in tools and ((warranty and len(steps)==2 and data.get("warranty_eligible")) or
+                (not steps and not warranty and any(x in normalized for x in ("tao ticket","tao phieu","khieu nai","tao yeu cau"))))):
+            return "create_crm_ticket", {
+                "customer_name":"Khách hàng", "customer_id":data.get("warranty_customer"), "subject":message[:160],
+                "description":message, "category":"warranty_repair" if warranty or "sua" in normalized else "general",
+                "sentiment":"negative" if "khieu nai" in normalized else "neutral", "priority":"medium",
+                "assigned_department":"support"}
+        if steps:
+            return None
+        if "create_lead" in tools and any(x in normalized for x in ("lead","tu van mua","so luong lon","can mua","muon mua")):
+            contact = re.search(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|\b\d{9,12}\b", message)
+            name = re.search(r"(?:tôi là|tên\s*:)\s*([^,;\n]+)", message, re.I)
+            amount = re.search(r"(\d+)\s*trieu", normalized)
+            if contact and name:
+                return "create_lead", {"contact_name":name[1].strip(),"contact_info":contact[0],"company":"",
+                    "need_summary":message,"estimated_value":int(amount[1])*1_000_000 if amount else 0,
+                    "has_clear_need":"mua" in normalized,"has_defined_budget":bool(amount),
+                    "has_specific_timeline":bool(re.search(r"\b(?:thang|tuan|ngay)\s+\d+", normalized))}
+        if "search_policy" in tools and any(x in normalized for x in ("bao hanh","doi tra","khau hao","hoan tien","giao hang","tra gop","uu dai","vip","chinh sach")):
+            return "search_policy", {"query":message}
+        if "query_crm_db" in tools and (order or any(x in normalized for x in ("ton kho","don hang","doanh thu","sku","san pham","laptop"))):
+            return "query_crm_db", {"natural_language_question":message}
+        return None
